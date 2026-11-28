@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'gradle/wrapper/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle.properties'
+      - 'build-logic/**'
+      - 'build.gradle.kts'
       - 'app/phone/**'
       - 'local-control/qr-public/**'
       - '.github/workflows/local-control-phone-qr.yml'

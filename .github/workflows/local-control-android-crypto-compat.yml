@@ -6,6 +6,12 @@ on:
       - main
       - feat/401-lc04-public-enrollment-wire-20261019
     paths:
+      - 'gradle/wrapper/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle.properties'
+      - 'build-logic/**'
+      - 'build.gradle.kts'
       - '.github/workflows/local-control-android-crypto-compat.yml'
       - 'local-control/crypto-android-compat/**'
       - 'local-control/crypto-lab/**'
