@@ -5,6 +5,11 @@ on:
     branches:
       - main
     paths:
+      - 'gradle/libs.versions.toml'
+      - 'gradle.properties'
+      - 'build-logic/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
       - '.github/workflows/**'
       - '.github/actions/setup-muxtv-jdks/**'
       - 'feature/sources/**'

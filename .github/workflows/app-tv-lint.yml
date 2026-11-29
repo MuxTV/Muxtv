@@ -5,6 +5,9 @@ on:
     branches:
       - main
     paths:
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'build-logic/**'
       - '.github/workflows/app-tv-lint.yml'
       - 'app/tv/**'
       - 'core/designsystem/**'
