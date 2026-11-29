@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'gradle/wrapper/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'build-logic/**'
       - 'app/tv/build.gradle.kts'
       - 'app/tv/src/release/generated/baselineProfiles/**'
       - 'gradle/libs.versions.toml'

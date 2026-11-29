@@ -145,6 +145,73 @@ if (-not (Test-Path -LiteralPath $jdkActionPath -PathType Leaf)) {
     }
 }
 
+# Dependency qualification must not silently skip a specialized lane when only
+# the wrapper, convention build, or another central toolchain input changes.
+# Read only the pull_request paths block, not comments, jobs or dispatch paths.
+$toolchainQualificationWorkflows = @(
+    "c364-production-room-adaptation.yml",
+    "database-migration-device-matrix.yml",
+    "m0-catalog-measurement-correctness.yml",
+    "local-control-phone-qr.yml",
+    "local-control-android-crypto-compat.yml",
+    "release-r8-config-analyzer.yml",
+    "release-artifact-provenance.yml",
+    "release-sbom-evidence.yml",
+    "benchmark-in-process-tracing.yml",
+    "hosted-ci-contract.yml",
+    "dependency-inventory.yml",
+    "media3-lint.yml",
+    "app-tv-lint.yml",
+    "android-tv-product-device-matrix.yml",
+    "lc04-phone-native-proof-device-matrix.yml",
+    "ksp-regeneration-evidence.yml"
+)
+$toolchainInputs = @(
+    "gradle/libs.versions.toml",
+    "gradle/wrapper/**",
+    "gradlew",
+    "gradlew.bat",
+    "gradle.properties",
+    "build-logic/**",
+    "settings.gradle.kts",
+    "build.gradle.kts"
+)
+
+foreach ($workflow in $toolchainQualificationWorkflows) {
+    $path = Join-Path $workflowRoot $workflow
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $violations.Add("${workflow}: toolchain qualification workflow is missing")
+        continue
+    }
+
+    $content = Get-Content -LiteralPath $path -Raw
+    $prBlock = [regex]::Match($content, '(?ms)^  pull_request:[ \t]*\r?\n(?<body>.*?)(?=^  \S|^\S|\z)')
+    $pathBlock = [regex]::Match($prBlock.Groups["body"].Value, '(?m)^    paths:[ \t]*\r?\n(?<paths>(?:^      - [^\r\n]+\r?\n?)+)')
+    if (-not $prBlock.Success -or -not $pathBlock.Success) {
+        $violations.Add("${workflow}: missing explicit pull_request toolchain path filters")
+        continue
+    }
+
+    $paths = @([regex]::Matches($pathBlock.Groups["paths"].Value, '(?m)^      - (?<path>[^\r\n]+)') | ForEach-Object {
+        $_.Groups["path"].Value.Trim().Trim([char[]]@([char]39, [char]34))
+    })
+    if (@($paths | Where-Object { $_.StartsWith("!", [System.StringComparison]::Ordinal) }).Count -gt 0) {
+        $violations.Add("${workflow}: negative path filters require explicit routing review")
+    }
+    foreach ($inputPath in $toolchainInputs) {
+        if ($inputPath -cin $paths) { continue }
+        if ($inputPath.StartsWith("gradle/", [System.StringComparison]::Ordinal) -and "gradle/**" -cin $paths) { continue }
+        $violations.Add("${workflow}: missing toolchain path filter: $inputPath")
+    }
+}
+
+# Full hosted validation intentionally has no PR path filtering.
+$hostedValidation = Get-Content -LiteralPath (Join-Path $workflowRoot "self-hosted-validation.yml") -Raw
+$fullPr = [regex]::Match($hostedValidation, '(?ms)^  pull_request:[ \t]*\r?\n(?<body>.*?)(?=^  \S|^\S|\z)')
+if (-not $fullPr.Success -or $fullPr.Groups["body"].Value -match '(?m)^    paths(?:-ignore)?:') {
+    $violations.Add("self-hosted-validation.yml: full hosted PR validation must remain path-unfiltered")
+}
+
 if ($violations.Count -gt 0) {
     $message = @(
         "GitHub-hosted workflow contract failed."
