@@ -4,6 +4,11 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle.properties'
+      - 'build-logic/**'
+      - 'build.gradle.kts'
       - '.github/workflows/lc04-phone-native-proof-device-matrix.yml'
       - 'app/phone/**'
       - 'local-control/phone-flow/**'
