@@ -1,0 +1,11 @@
+# DEP-01e — Guava Android 33.8.0 application constraints
+
+Refs #463, #460, #459, #179, #31. Prepared on exact #460 candidate a82debb519651537d6d19e362294946d72da4ae9; not admission to CI or merge until #460 full acceptance and equivalent main tree. Scope: TV and phone application implementation constraints, not direct dependencies, strict forces, buildscript, KSP, global resolution rules, or production source changes.
+
+## Evidence and decision
+
+#460 current inventory run 46302262706 job 141469609841 COMPLETE, 345 runtime / 264 build GAVs, 7 IDs / 12 match rows; all seven previous Jackson IDs absent and one extra build Guava 33.7.1-jre row. Prior independently inspected #460 historical artifact in #463 identifies runtime Guava 33.3.1-android via Media3 on TV, CameraX on Phone, Truth in test graphs. Refresh actual resolved versions and paths on final accepted parent. Guava upstream latest stable v33.8.0 at preparation (2026-11-02), https://github.com/google/guava/releases/tag/v33.8.0 . 33.7.2 fixes GHSA-xxph-c9ww-hj94; 33.8.0 adds hash-flooding mitigation GHSA-v5x9-67m3-7m56 and declares failureaccess 1.0.3. Upstream reports accidental final methods in ForwardingMap.StandardValues; assess binary/source compatibility through compile, R8 and device tests. Direct advisory API retrieval unavailable; verify ranges and OSV coverage separately, do not count the second ID as a removed match. No exploitability/reachability claim.
+
+## Qualification
+
+Use existing all-17 hosted workflow routing via catalog change. Six app graphs must resolve reviewed Android variant (33.8.0-android), no JRE in either release; inspect failureaccess and listenablefuture, exact scope/PURL/advisory delta, runtime match removed and build matches retained separately. Non-strict constraint does not itself guarantee exact variant or version: stop on mismatch. Actual release SBOM, warnings, R8, APK/AAB provenance, TV/phone API26/API36, Media3 and CameraX QR, crypto, Room/KSP, M0 and canonical C364 required. Review source and dependency deserialization reachability separately; no claim that all Guava issues are eliminated. Remove constraint when upstream owners provide adequate version. No global force or fallback without observed regression. Keep #401 separate. No physical performance claim.
