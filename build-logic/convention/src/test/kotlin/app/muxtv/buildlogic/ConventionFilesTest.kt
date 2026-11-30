@@ -42,8 +42,8 @@ class ConventionFilesTest {
                 }
         """.trimIndent().prependIndent("    ")
         listOf("app/tv/build.gradle.kts", "app/phone/build.gradle.kts").forEach { path ->
-            val script = repositoryRoot.resolve(path).readText()
-            assertContains(script, "dependencies {\n" + constraint, path)
+            val script = repositoryRoot.resolve(path).readText().replace("\r\n", "\n")
+            assertContains(script, "dependencies {\n" + constraint, message = path)
             assertEquals(1, script.countLiteral("libs.guava.android"), path)
         }
     }
