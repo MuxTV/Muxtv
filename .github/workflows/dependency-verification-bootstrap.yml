@@ -8,6 +8,7 @@ on:
       - 'tools/dependencies/verification_bootstrap.py'
       - 'tools/dependencies/test_verification_bootstrap.py'
       - '.work/specifications/dep-02a-verification-bootstrap-20261201.md'
+      - '.work/specifications/dep-02b1-cross-platform-verification-20261201.md'
   workflow_dispatch:
 
 permissions:
@@ -20,6 +21,8 @@ concurrency:
 
 jobs:
   bootstrap:
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.accepted-artifact-id }}
     runs-on: ubuntu-latest
     timeout-minutes: 65
     env:
@@ -81,10 +84,155 @@ jobs:
           python3 tools/dependencies/verification_bootstrap.py --source-commit "$SOURCE_COMMIT" --directory .work/evidence/verification-bootstrap
 
       - name: Upload review-only dependency verification evidence
+        id: publish
         if: always()
         uses: ./.github/actions/upload-evidence-with-retry
         with:
           name-prefix: verification-bootstrap-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: .work/evidence/verification-bootstrap/**
+          retention-days: 7
+          github-token: ${{ github.token }}
+
+  bootstrap-windows:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.accepted-artifact-id }}
+    env:
+      SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: pwsh
+        run: ./tools/ci/Assert-EvidenceCommit.ps1 -ExpectedCommit $env:SOURCE_COMMIT
+
+      - name: Set up MuxTV JDK toolchains
+        uses: ./.github/actions/setup-muxtv-jdks
+
+      - name: Initialize Android SDK environment
+        shell: pwsh
+        run: . ./tools/android/Initialize-AndroidSdkEnvironment.ps1 -PersistForGitHubActions
+
+      - name: Test bootstrap review contract
+        shell: pwsh
+        run: python -m unittest discover -s tools/dependencies -p test_verification_bootstrap.py
+
+      - name: Generate independent Windows previews
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = '.work/evidence/verification-bootstrap-windows'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          if ((git rev-parse HEAD) -cne $env:SOURCE_COMMIT -or $LASTEXITCODE -ne 0) { throw 'Source SHA mismatch.' }
+          if (git status --porcelain --untracked-files=no) { throw 'Dirty tracked source.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Git status failed.' }
+          function Assert-NoMetadata {
+              foreach ($path in @('gradle/verification-metadata.xml', 'build-logic/gradle/verification-metadata.xml', 'gradle/verification-metadata.dryrun.xml', 'build-logic/gradle/verification-metadata.dryrun.xml')) {
+                  if (Test-Path -LiteralPath $path) { throw "Unexpected metadata: $path" }
+              }
+          }
+          function Move-Preview([string]$Path, [string]$Destination) {
+              if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or (Get-Item -LiteralPath $Path).Length -le 0) {
+                  throw "Missing or empty dry-run preview: $Path"
+              }
+              Move-Item -LiteralPath $Path -Destination $Destination
+              Assert-NoMetadata
+          }
+          Assert-NoMetadata
+          $env:GRADLE_USER_HOME = Join-Path $env:RUNNER_TEMP 'muxtv-verification-bootstrap-windows'
+          if (Test-Path -LiteralPath $env:GRADLE_USER_HOME) { throw 'Expected a fresh Gradle user home.' }
+          New-Item -ItemType Directory -Path $env:GRADLE_USER_HOME | Out-Null
+          $common = @('--no-daemon', '--no-configuration-cache', '--no-build-cache', '--console=plain', '--write-verification-metadata', 'sha256', '--dry-run', 'help')
+          & .\gradlew.bat @common 2>&1 | Tee-Object -FilePath "$evidence/root.log"
+          if ($LASTEXITCODE -ne 0) { throw "Root preview failed: $LASTEXITCODE" }
+          Move-Preview 'gradle/verification-metadata.dryrun.xml' "$evidence/root.dryrun.xml"
+          & .\gradlew.bat -p build-logic @common 2>&1 | Tee-Object -FilePath "$evidence/standalone.log"
+          if ($LASTEXITCODE -ne 0) { throw "Standalone preview failed: $LASTEXITCODE" }
+          Move-Preview 'build-logic/gradle/verification-metadata.dryrun.xml' "$evidence/standalone.dryrun.xml"
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked worktree changed.' }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Git index changed.' }
+
+      - name: Validate Windows checksum evidence
+        shell: pwsh
+        run: python tools/dependencies/verification_bootstrap.py --source-commit $env:SOURCE_COMMIT --platform windows --directory .work/evidence/verification-bootstrap-windows
+
+      - name: Upload Windows review-only evidence
+        id: publish
+        if: always()
+        uses: ./.github/actions/upload-evidence-with-retry
+        with:
+          name-prefix: verification-bootstrap-windows-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/evidence/verification-bootstrap-windows/**
+          retention-days: 7
+          github-token: ${{ github.token }}
+
+  compare-platforms:
+    needs: [bootstrap, bootstrap-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: pwsh
+        run: ./tools/ci/Assert-EvidenceCommit.ps1 -ExpectedCommit $env:SOURCE_COMMIT
+
+      - name: Require accepted artifact identities
+        shell: bash
+        env:
+          LINUX_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          WINDOWS_ID: ${{ needs.bootstrap-windows.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ "$LINUX_ID" =~ ^[0-9]+$ ]]
+          [[ "$WINDOWS_ID" =~ ^[0-9]+$ ]]
+          test "$LINUX_ID" != "$WINDOWS_ID"
+
+      - name: Download exact Linux evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.bootstrap.outputs.artifact-id }}
+          path: .work/evidence/verification-cross-platform/linux
+          digest-mismatch: error
+
+      - name: Download exact Windows evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.bootstrap-windows.outputs.artifact-id }}
+          path: .work/evidence/verification-cross-platform/windows
+          digest-mismatch: error
+
+      - name: Compare exact-source independent previews
+        shell: bash
+        env:
+          LINUX_ID: ${{ needs.bootstrap.outputs.artifact-id }}
+          WINDOWS_ID: ${{ needs.bootstrap-windows.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          python3 tools/dependencies/verification_bootstrap.py --source-commit "$SOURCE_COMMIT" \
+            --cross-platform-directory .work/evidence/verification-cross-platform \
+            --linux-artifact-id "$LINUX_ID" --windows-artifact-id "$WINDOWS_ID"
+
+      - name: Upload cross-platform review
+        if: ${{ always() && hashFiles('.work/evidence/verification-cross-platform/cross-platform-review.json') != '' }}
+        uses: ./.github/actions/upload-evidence-with-retry
+        with:
+          name-prefix: verification-cross-platform-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/evidence/verification-cross-platform/cross-platform-review.json
           retention-days: 7
           github-token: ${{ github.token }}

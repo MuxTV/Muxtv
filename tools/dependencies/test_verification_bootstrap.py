@@ -1,6 +1,9 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from verification_bootstrap import compare_previews, parse_preview
+from verification_bootstrap import compare_platforms, compare_previews, load_platform, parse_preview
 
 SHA = "a" * 40
 HASH = "a" * 64
@@ -64,6 +67,44 @@ class VerificationBootstrapTest(unittest.TestCase):
     def test_invalid_source(self):
         with self.assertRaises(ValueError):
             compare_previews(preview(), preview(), "main")
+
+
+    def test_platform_review_provenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            data = preview()
+            (path / "root.dryrun.xml").write_bytes(data)
+            (path / "standalone.dryrun.xml").write_bytes(data)
+            report = compare_previews(data, data, SHA, "windows")
+            (path / "bootstrap-review.json").write_text(json.dumps(report), encoding="utf-8")
+            self.assertEqual(report, load_platform(path, SHA, "windows")[2])
+            with self.assertRaises(ValueError):
+                load_platform(path, SHA, "linux")
+            with self.assertRaises(ValueError):
+                load_platform(path, "b" * 40, "windows")
+            (path / "root.dryrun.xml").write_bytes(preview(artifact(checksum=OTHER)))
+            with self.assertRaises(ValueError):
+                load_platform(path, SHA, "windows")
+
+    def test_cross_platform_differences_and_conflicts(self):
+        shared = ("g", "n", "1", "n-1.jar")
+        linux_only = ("g", "n", "1", "linux.jar")
+        windows_only = ("g", "n", "1", "windows.jar")
+        linux = ({shared: HASH, linux_only: HASH}, {shared: HASH})
+        windows = ({shared: HASH, windows_only: OTHER}, {shared: HASH})
+        report = compare_platforms(linux, windows, SHA, ("123", "456"))
+        self.assertEqual("CONSISTENT_UNREVIEWED", report["comparisonStatus"])
+        self.assertEqual([list(linux_only)], report["scopes"]["root"]["linuxOnly"])
+        self.assertEqual([list(windows_only)], report["scopes"]["root"]["windowsOnly"])
+        self.assertFalse(report["enforcement"])
+        # Conflict even when the shared identity is only in different scopes.
+        conflict = compare_platforms(({shared: HASH}, {}), ({}, {shared: OTHER}),
+                                     SHA, ("123", "456"))
+        self.assertEqual("CONFLICT", conflict["comparisonStatus"])
+        self.assertEqual(1, len(conflict["scopes"]["union"]["conflicts"]))
+        for ids in (("", "456"), ("123", "123"), ("x", "456")):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                compare_platforms(linux, windows, SHA, ids)
 
 
 if __name__ == "__main__":
