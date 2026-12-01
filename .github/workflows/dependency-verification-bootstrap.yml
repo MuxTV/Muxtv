@@ -1,0 +1,90 @@
+name: Dependency verification bootstrap evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/dependency-verification-bootstrap.yml'
+      - 'tools/dependencies/verification_bootstrap.py'
+      - 'tools/dependencies/test_verification_bootstrap.py'
+      - '.work/specifications/dep-02a-verification-bootstrap-20261201.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: verification-bootstrap-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: pwsh
+        run: ./tools/ci/Assert-EvidenceCommit.ps1 -ExpectedCommit $env:SOURCE_COMMIT
+
+      - name: Set up MuxTV JDK toolchains
+        uses: ./.github/actions/setup-muxtv-jdks
+
+      - name: Test bootstrap review contract
+        shell: bash
+        run: python3 -m unittest discover -s tools/dependencies -p test_verification_bootstrap.py
+
+      - name: Generate review-only root and standalone previews
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=.work/evidence/verification-bootstrap
+          mkdir -p "$evidence"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          for build in gradle build-logic/gradle; do
+            test ! -e "$build/verification-metadata.xml"
+            test ! -e "$build/verification-metadata.dryrun.xml"
+          done
+          export GRADLE_USER_HOME="$RUNNER_TEMP/muxtv-verification-bootstrap"
+          test ! -e "$GRADLE_USER_HOME"
+          mkdir -p "$GRADLE_USER_HOME"
+          common=(--no-daemon --no-configuration-cache --no-build-cache --console=plain --write-verification-metadata sha256 --dry-run help)
+          bash ./gradlew "${common[@]}" 2>&1 | tee "$evidence/root.log"
+          test ! -e gradle/verification-metadata.xml
+          test ! -e build-logic/gradle/verification-metadata.xml
+          test -s gradle/verification-metadata.dryrun.xml
+          mv gradle/verification-metadata.dryrun.xml "$evidence/root.dryrun.xml"
+          test ! -e build-logic/gradle/verification-metadata.dryrun.xml
+          bash ./gradlew -p build-logic "${common[@]}" 2>&1 | tee "$evidence/standalone.log"
+          test ! -e gradle/verification-metadata.xml
+          test ! -e build-logic/gradle/verification-metadata.xml
+          test ! -e gradle/verification-metadata.dryrun.xml
+          test -s build-logic/gradle/verification-metadata.dryrun.xml
+          mv build-logic/gradle/verification-metadata.dryrun.xml "$evidence/standalone.dryrun.xml"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Validate and compare unreviewed checksum evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/dependencies/verification_bootstrap.py --source-commit "$SOURCE_COMMIT" --directory .work/evidence/verification-bootstrap
+
+      - name: Upload review-only dependency verification evidence
+        if: always()
+        uses: ./.github/actions/upload-evidence-with-retry
+        with:
+          name-prefix: verification-bootstrap-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/evidence/verification-bootstrap/**
+          retention-days: 7
+          github-token: ${{ github.token }}
