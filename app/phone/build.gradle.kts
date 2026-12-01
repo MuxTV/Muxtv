@@ -13,6 +13,12 @@ android {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava.android) {
+            because("Guava Android security remediation: GHSA-xxph-c9ww-hj94 and upstream 33.8.0 hash-flooding hardening")
+        }
+    }
+
     implementation(project(":local-control:qr-public"))
     implementation(project(":local-control:enrollment"))
     implementation(project(":local-control:phone-flow"))

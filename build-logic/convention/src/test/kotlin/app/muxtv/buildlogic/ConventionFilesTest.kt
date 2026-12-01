@@ -26,7 +26,26 @@ class ConventionFilesTest {
             "work = \"2.11.2\"",
             "datastore = \"1.2.1\"",
             "tracing = \"2.0.1\"",
+            "guava-android = \"33.8.0-android\"",
         ).forEach { expected -> assertContains(catalog, expected) }
+    }
+
+    @Test
+    fun `Guava security constraint is limited to the Android applications`() {
+        val catalog = repositoryRoot.resolve("gradle/libs.versions.toml").readText()
+        assertContains(catalog, "guava-android = { module = \"com.google.guava:guava\", version.ref = \"guava-android\" }")
+        val constraint = """
+                constraints {
+                    implementation(libs.guava.android) {
+                        because("Guava Android security remediation: GHSA-xxph-c9ww-hj94 and upstream 33.8.0 hash-flooding hardening")
+                    }
+                }
+        """.trimIndent().prependIndent("    ")
+        listOf("app/tv/build.gradle.kts", "app/phone/build.gradle.kts").forEach { path ->
+            val script = repositoryRoot.resolve(path).readText().replace("\r\n", "\n")
+            assertContains(script, "dependencies {\n" + constraint, message = path)
+            assertEquals(1, script.countLiteral("libs.guava.android"), path)
+        }
     }
 
     @Test

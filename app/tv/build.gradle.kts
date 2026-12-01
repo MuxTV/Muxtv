@@ -32,6 +32,12 @@ android {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava.android) {
+            because("Guava Android security remediation: GHSA-xxph-c9ww-hj94 and upstream 33.8.0 hash-flooding hardening")
+        }
+    }
+
     implementation(project(":catalog:api"))
     implementation(project(":catalog:importer"))
     implementation(project(":catalog:ingest"))
