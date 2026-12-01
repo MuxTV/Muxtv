@@ -17,4 +17,17 @@
     <string name="scan_again">Scan again</string>
     <string name="scan_phone_fingerprint">Phone key SHA-256: %1$s. Compare against the TV approval screen before consenting.</string>
     <string name="scan_signing_key_error">Cannot create ephemeral phone key. Scan the QR again.</string>
+    <string name="scan_native_intro">Experimental secure channel: enable TCP on the TV and manually enter the displayed IPv4 address and port. The address does not authenticate the TV. Passwords and IPTV sources are not transferred.</string>
+    <string name="scan_native_host">Private IPv4 address shown on the TV</string>
+    <string name="scan_native_port">TCP port shown on the TV</string>
+    <string name="scan_native_start">Request TV verification over LAN</string>
+    <string name="scan_native_verify">Confirmed on TV — verify the protected response</string>
+    <string name="scan_native_endpoint_invalid">Only a numeric RFC1918 IPv4 address and TCP port 1–65535 are allowed. URLs and hostnames are prohibited.</string>
+    <string name="scan_native_permission_denied">Local network access was not granted. No connection was attempted.</string>
+    <string name="scan_native_offering">Sending the request. The network response does not yet authenticate the TV.</string>
+    <string name="scan_native_waiting">Check the phone fingerprint on the actual TV and approve it using the remote. Then tap the verification button.</string>
+    <string name="scan_native_verifying">Verifying Ed25519 and the protected one-time TV response…</string>
+    <string name="scan_native_verified">The TV was authenticated by a QR-bound encrypted response. IPTV data transfer remains disabled.</string>
+    <string name="scan_native_failed">Could not authenticate the TV. The current attempt has been revoked. Scan a new QR code.</string>
+    <string name="scan_native_revoked">The network or permission has changed. The key and TCP connection have been revoked. Scan a new QR code.</string>
 </resources>
