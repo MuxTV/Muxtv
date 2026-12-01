@@ -16,6 +16,7 @@ $workflowRoot = Join-Path $RepositoryRoot ".github/workflows"
 $jdkActionPath = Join-Path $RepositoryRoot ".github/actions/setup-muxtv-jdks/action.yml"
 
 $supportedWorkflows = @(
+    "dependency-verification-bootstrap.yml",
     "android-tv-focused-device.yml",
     "android-tv-product-device-matrix.yml",
     "app-tv-lint.yml",
@@ -32,6 +33,7 @@ $supportedWorkflows = @(
 )
 
 $dualJdkWorkflows = @(
+    "dependency-verification-bootstrap.yml",
     "android-tv-focused-device.yml",
     "android-tv-product-device-matrix.yml",
     "app-tv-lint.yml",
