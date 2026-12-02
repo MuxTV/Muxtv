@@ -66,6 +66,12 @@ jobs:
             :app:phone:assembleDebug :app:phone:testDebugUnitTest \
             --no-daemon --stacktrace --console=plain --no-problems-report
 
+      - name: Run Phone Android lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:phone:lintDebug --no-daemon --stacktrace --console=plain --no-problems-report
+
       - name: Verify phone APK exists
         shell: bash
         run: |
@@ -79,6 +85,9 @@ jobs:
           name-prefix: lc04-phone-qr-tests-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             app/phone/build/test-results/**
+            app/phone/build/reports/lint-results-debug.html
+            app/phone/build/reports/lint-results-debug.txt
+            app/phone/build/reports/lint-results-debug.xml
             local-control/qr-public/build/test-results/**
           retention-days: 7
           github-token: ${{ github.token }}
