@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def require_fpr(value):
         raise ValueError("Full uppercase v4 fingerprint required")
 
 
-def parse_status(status, returncode, signer, primary):
+def parse_status(status, returncode, signer, primary, expired_other=()):
     require_fpr(signer)
     require_fpr(primary)
     if returncode != 0:
@@ -51,8 +52,19 @@ def parse_status(status, returncode, signer, primary):
         if not line.startswith("[GNUPG:] "):
             raise ValueError("Unexpected machine output")
         fields = line[9:].split()
-        if not fields or fields[0] not in ALLOWED:
+        if not fields:
+            raise ValueError("Empty GnuPG status")
+        if fields[0] == "KEYEXPIRED":
+            # DETAILS: GnuPG emits KEYEXPIRED for unused expired subkeys.
+            # Only exact expiration epochs independently seen on unrelated
+            # expired subkeys in this certificate may be tolerated.
+            if (len(fields) != 2 or not fields[1].isascii() or not fields[1].isdecimal()
+                    or fields[1] not in expired_other):
+                raise ValueError("Unattributed KEYEXPIRED status")
+        elif fields[0] not in ALLOWED:
             raise ValueError("Rejected or unknown GnuPG status")
+        if fields[0] == "KEY_CONSIDERED" and fields[1:] != [primary, "0"]:
+            raise ValueError("Unexpected key consideration")
         records.setdefault(fields[0], []).append(fields[1:])
     for tag in ("NEWSIG", "GOODSIG", "VALIDSIG"):
         if len(records.get(tag, [])) != 1:
@@ -70,7 +82,8 @@ def parse_status(status, returncode, signer, primary):
         raise ValueError("Rejected signature algorithms, version or class")
     return {"signingFingerprint": signer, "primaryFingerprint": primary,
             "signatureEpoch": int(valid[2]), "publicKeyAlgorithm": int(valid[6]),
-            "digestAlgorithm": int(valid[7]), "signatureClass": valid[8]}
+            "digestAlgorithm": int(valid[7]), "signatureClass": valid[8],
+            "unusedExpiredSubkeyWarnings": [row[0] for row in records.get("KEYEXPIRED", [])]}
 
 
 def gpg(home, *args):
@@ -89,7 +102,10 @@ def key_records(listing):
         if fields[0] in ("pub", "sub"):
             if pending is not None or len(fields) < 12:
                 raise ValueError("Malformed key listing")
-            pending = (fields[0], fields[1], fields[2], fields[3], fields[11])
+            expiry = fields[6] or "0"
+            if not expiry.isascii() or not expiry.isdecimal():
+                raise ValueError("Malformed key expiration epoch")
+            pending = (fields[0], fields[1], fields[2], fields[3], fields[11], expiry)
         elif fields[0] == "fpr" and pending is not None:
             if len(fields) < 10:
                 raise ValueError("Missing fingerprint")
@@ -136,10 +152,17 @@ def verify_detached(payload, signature, certificate, observed, sig_digest, signe
         signers = [r for r in records if r[-1] == signer]
         if len(primaries) != 1 or primaries[0][-1] != primary or len(signers) != 1:
             raise ValueError("Unexpected certificate primary or signer")
-        for record in (primaries[0], signers[0]):
+        now = int(time.time())
+        selected = (primaries[0], signers[0])
+        for record in selected:
             if (record[1] in ("r", "e", "d", "i") or not record[2].isdecimal()
-                    or int(record[2]) < 2048 or record[3] != "1"):
+                    or int(record[2]) < 2048 or record[3] != "1"
+                    or "D" in record[4] or (int(record[5]) and int(record[5]) <= now)):
                 raise ValueError("Revoked, expired, disabled or unsupported key")
+        expired_other = {r[5] for r in records if r[0] == "sub" and r[-1] not in (signer, primary)
+                         and r[1] == "e" and 0 < int(r[5]) <= now}
+        # Never attribute an epoch shared with a selected key to an unused key.
+        expired_other.difference_update(r[5] for r in selected)
         if "s" not in signers[0][4]:
             raise ValueError("Expected signing-capable key")
         secret = gpg(home, "--with-colons", "--list-secret-keys")
@@ -151,9 +174,12 @@ def verify_detached(payload, signature, certificate, observed, sig_digest, signe
                     "certificateSha256": sha(certificate),
                     "returnCode": verified.returncode,
                     "statusLines": verified.stdout.splitlines(),
-                    "selectedKeyRecords": [list(r) for r in (primaries[0], signers[0])]}
+                    "selectedKeyRecords": [list(r) for r in selected],
+                    "unusedExpiredSubkeyRecords": [list(r) for r in records
+                        if r[0] == "sub" and r[-1] not in (signer, primary)
+                        and r[1] == "e" and r[5] in expired_other]}
         try:
-            result = parse_status(verified.stdout, verified.returncode, signer, primary)
+            result = parse_status(verified.stdout, verified.returncode, signer, primary, expired_other)
         except ValueError as error:
             raise VerificationRejected(str(error), evidence) from error
         return {**result, **evidence}

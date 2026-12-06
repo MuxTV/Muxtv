@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -43,6 +44,23 @@ class StatusTest(unittest.TestCase):
             parse_status(good, 1, FPR, PRIMARY)
         with self.assertRaises(ValueError):
             parse_status(good, 0, FPR[-16:], PRIMARY)
+
+
+    def test_only_attributed_unused_expiration_status_allowed(self):
+        warnings = "[GNUPG:] KEYEXPIRED 1555048520\n"
+        good = valid_status() + warnings + warnings
+        result = parse_status(good, 0, FPR, PRIMARY, {"1555048520"})
+        self.assertEqual(["1555048520", "1555048520"], result["unusedExpiredSubkeyWarnings"])
+        for bad in (good, good.replace("1555048520", "1555048521"),
+                    good.replace("1555048520", "1555048520 extra")):
+            with self.assertRaises(ValueError):
+                parse_status(bad, 0, FPR, PRIMARY)
+        with self.assertRaises(ValueError):
+            parse_status(good + "[GNUPG:] EXPKEYSIG X user\n", 0, FPR, PRIMARY,
+                         {"1555048520"})
+        with self.assertRaises(ValueError):
+            parse_status(good + f"[GNUPG:] KEY_CONSIDERED {PRIMARY} 2\n",
+                         0, FPR, PRIMARY, {"1555048520"})
 
 
 class RealGpgTest(unittest.TestCase):
@@ -102,6 +120,43 @@ class RealGpgTest(unittest.TestCase):
             self.verify(signer="0" * 40)
         with self.assertRaises(ValueError):
             self.verify(certificate=b"not a key")
+
+    def test_real_unused_expired_subkey_and_expired_signer(self):
+        # Create a primary valid today plus an expired, unused signing subkey.
+        # Faked time is used only to generate disposable fixtures, never to verify.
+        past = str(int(time.time()) - 3 * 86400) + "!"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            home.chmod(0o700)
+            common = ("--faked-system-time", past, "--pinentry-mode", "loopback", "--passphrase", "")
+            result = gpg(home, *common, "--quick-generate-key",
+                         "MuxTV expiry fixture <expiry@example.invalid>", "rsa2048", "sign", "0")
+            self.assertEqual(0, result.returncode, result.stderr)
+            fpr = key_records(gpg(home, "--with-colons", "--with-fingerprint",
+                                  "--list-keys").stdout)[0][-1]
+            result = gpg(home, *common, "--quick-add-key", fpr, "rsa2048", "sign", "1d")
+            self.assertEqual(0, result.returncode, result.stderr)
+            records = key_records(gpg(home, "--with-colons", "--with-fingerprint",
+                                      "--with-subkey-fingerprint", "--list-keys").stdout)
+            expired = next(r for r in records if r[0] == "sub")
+            self.assertEqual("e", expired[1])
+            data = home / "payload"
+            data.write_bytes(self.payload)
+            cert = gpg(home, "--armor", "--export", fpr).stdout.encode()
+            for signer, allowed in ((fpr, True), (expired[-1], False)):
+                sig_path = home / (signer + ".asc")
+                result = gpg(home, *common, "--local-user", signer + "!", "--digest-algo",
+                             "SHA256", "--armor", "--output", sig_path, "--detach-sign", data)
+                self.assertEqual(0, result.returncode, result.stderr)
+                sig = sig_path.read_bytes()
+                if allowed:
+                    verified = verify_detached(self.payload, sig, cert, sha(self.payload),
+                                               sha(sig), signer, fpr)
+                    self.assertEqual([list(expired)], verified["unusedExpiredSubkeyRecords"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "expired"):
+                        verify_detached(self.payload, sig, cert, sha(self.payload), sha(sig),
+                                        signer, fpr)
 
     def test_real_revocation(self):
         # GnuPG produces a protected revocation certificate for the disposable key.
