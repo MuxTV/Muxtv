@@ -1,0 +1,65 @@
+name: Publisher authorization refresh evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/dependency-publisher-authorization.yml'
+      - 'tools/dependencies/publisher_authorization.py'
+      - 'tools/dependencies/test_publisher_authorization.py'
+      - 'tools/dependencies/publisher_signature.py'
+      - 'tools/dependencies/publisher_pilot.py'
+      - '.work/specifications/dep-02b3b-auth-20261206.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publisher-authorization-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  authorization:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: pwsh
+        run: ./tools/ci/Assert-EvidenceCommit.ps1 -ExpectedCommit $env:SOURCE_COMMIT
+
+      - name: Test isolated certificate refresh including actual revocation
+        shell: bash
+        run: |
+          set -euo pipefail
+          gpg --version
+          python3 -m unittest discover -s tools/dependencies -p test_publisher_authorization.py -v
+
+      - name: Reverify exact AAPT2 signatures after merging current certificate sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/dependencies/publisher_authorization.py --source-commit "$SOURCE_COMMIT" --output .work/evidence/publisher-authorization
+          git diff --exit-code
+          git diff --cached --exit-code
+          test ! -e gradle/verification-metadata.xml
+          test ! -e build-logic/gradle/verification-metadata.xml
+
+      - name: Upload review-only authorization evidence
+        if: ${{ always() && hashFiles('.work/evidence/publisher-authorization/authorization-review.json') != '' }}
+        uses: ./.github/actions/upload-evidence-with-retry
+        with:
+          name-prefix: publisher-authorization-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/evidence/publisher-authorization/**
+          retention-days: 7
+          github-token: ${{ github.token }}
