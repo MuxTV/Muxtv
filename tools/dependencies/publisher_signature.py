@@ -101,6 +101,14 @@ def key_records(listing):
     return records
 
 
+class VerificationRejected(ValueError):
+    """Preserve diagnostic status output even when fail-closed parsing rejects it."""
+
+    def __init__(self, message, evidence):
+        super().__init__(message)
+        self.evidence = evidence
+
+
 def verify_detached(payload, signature, certificate, observed, sig_digest, signer, primary):
     require_fpr(signer)
     require_fpr(primary)
@@ -139,9 +147,16 @@ def verify_detached(payload, signature, certificate, observed, sig_digest, signe
                                     for line in secret.stdout.splitlines()):
             raise ValueError("Secret keys not permitted")
         verified = gpg(home, "--status-fd", "1", "--verify", sig, data)
-        result = parse_status(verified.stdout, verified.returncode, signer, primary)
-        return {**result, "payloadSha256": observed, "signatureSha256": sig_digest,
-                "certificateSha256": sha(certificate), "statusLines": verified.stdout.splitlines()}
+        evidence = {"payloadSha256": observed, "signatureSha256": sig_digest,
+                    "certificateSha256": sha(certificate),
+                    "returnCode": verified.returncode,
+                    "statusLines": verified.stdout.splitlines(),
+                    "selectedKeyRecords": [list(r) for r in (primaries[0], signers[0])]}
+        try:
+            result = parse_status(verified.stdout, verified.returncode, signer, primary)
+        except ValueError as error:
+            raise VerificationRejected(str(error), evidence) from error
+        return {**result, **evidence}
 
 
 def fetch_certificate():
@@ -200,6 +215,8 @@ def collect(source, output):
                                                      SIGNATURES[index], SIGNER, PRIMARY)
             entry["signatureVerification"] = "VALID_CANDIDATE_KEY"
         except (ValueError, OSError, subprocess.SubprocessError) as error:
+            if isinstance(error, VerificationRejected):
+                entry["rejectedEvidence"] = error.evidence
             entry["signatureVerification"] = "REJECTED"
             entry["reason"] = str(error) if isinstance(error, ValueError) else type(error).__name__
     report = {"schemaVersion": 1, "collectorCommit": source,

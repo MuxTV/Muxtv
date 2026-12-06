@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from publisher_signature import gpg, key_records, parse_status, sha, verify_detached
+from publisher_signature import (VerificationRejected, gpg, key_records, parse_status,
+                                 sha, verify_detached)
 
 FPR = "A" * 40
 PRIMARY = "B" * 40
@@ -84,8 +85,12 @@ class RealGpgTest(unittest.TestCase):
 
     def test_real_tampered_payload_and_signature(self):
         # Recompute the input digest to exercise signature verification, not just the hash gate.
-        with self.assertRaises(ValueError):
+        with self.assertRaises(VerificationRejected) as rejected:
             self.verify(payload=self.payload + b"x")
+        evidence = rejected.exception.evidence
+        self.assertNotEqual(0, evidence["returnCode"])
+        self.assertTrue(any(line.startswith("[GNUPG:] BADSIG") for line in evidence["statusLines"]))
+        self.assertEqual(sha(self.payload + b"x"), evidence["payloadSha256"])
         with self.assertRaises(ValueError):
             self.verify(signature=self.signature[:len(self.signature)//2])
         with self.assertRaises(ValueError):
