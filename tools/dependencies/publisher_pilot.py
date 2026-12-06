@@ -4,6 +4,9 @@ The four identities/hashes are observations, not trusted verification policy.
 No downloaded data is executed; no key is imported or trusted.
 """
 import argparse
+import datetime
+import email.utils
+import math
 import hashlib
 import http.client
 import json
@@ -36,6 +39,7 @@ MAX_JAR = 256 * 1024 * 1024
 MAX_SIGNATURE = 128 * 1024
 TIMEOUT = 20
 DEADLINE = 120
+MAX_RETRY_AFTER = 60
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -105,21 +109,71 @@ def fetch(url, limit, keep=False, opener=None):
             return {"status": "FETCHED", "bytes": size, "sha256": digest.hexdigest()}, bytes(saved)
     except urllib.error.HTTPError as error:
         code = error.code
+        retry = error.headers.get("Retry-After") if error.headers is not None else None
         error.close()
-        return {"status": "NOT_FOUND" if code == 404 else "UNAVAILABLE", "httpStatus": code}, b""
+        result = {"status": "NOT_FOUND" if code == 404 else "UNAVAILABLE", "httpStatus": code}
+        if code == 429 and retry is not None:
+            result["retryAfter"] = retry[:128]
+        return result, b""
     except (OSError, http.client.HTTPException, ValueError) as error:
         return {"status": "UNAVAILABLE", "errorType": type(error).__name__}, b""
 
 
-def collect(source, output, downloader=fetch):
+def retry_delay(value, now=None):
+    """Honor a server-requested delay only within this bounded experiment."""
+    if not value:
+        return None
+    if value.isascii() and value.isdecimal() and len(value) <= 6:
+        seconds = int(value)
+    else:
+        try:
+            target = email.utils.parsedate_to_datetime(value)
+            if target.tzinfo is None:
+                return None
+            now = now or datetime.datetime.now(datetime.timezone.utc)
+            seconds = math.ceil((target - now).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if 1 <= seconds <= MAX_RETRY_AFTER else None
+
+
+class RepositorySession:
+    """At most one server-authorized retry per repository; stop on persistent 429."""
+
+    def __init__(self, downloader, sleep=time.sleep):
+        self.downloader = downloader
+        self.sleep = sleep
+        self.retried = set()
+        self.blocked = set()
+
+    def get(self, repository, url, limit, keep=False):
+        if repository in self.blocked:
+            return {"status": "UNAVAILABLE", "reason": "REPOSITORY_RATE_LIMITED",
+                    "attempts": []}, b""
+        result, data = self.downloader(url, limit, keep=keep)
+        attempts = [dict(result)]
+        if result.get("httpStatus") == 429:
+            delay = retry_delay(result.get("retryAfter"))
+            if delay is not None and repository not in self.retried:
+                self.retried.add(repository)
+                self.sleep(delay)
+                result, data = self.downloader(url, limit, keep=keep)
+                attempts.append(dict(result))
+            if result.get("httpStatus") == 429:
+                self.blocked.add(repository)
+        return {**result, "attempts": attempts}, data
+
+
+def collect(source, output, downloader=fetch, sleep=time.sleep):
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("Expected full collector commit SHA")
     output.mkdir(parents=True, exist_ok=False)
     entries = []
+    session = RepositorySession(downloader, sleep)
     for index, (identity, repository, observed) in enumerate(PILOT):
         url = artifact_url(identity, repository)
-        jar, _ = downloader(url, MAX_JAR)
-        signature, data = downloader(url + ".asc", MAX_SIGNATURE, keep=True)
+        jar, _ = session.get(repository, url, MAX_JAR)
+        signature, data = session.get(repository, url + ".asc", MAX_SIGNATURE, keep=True)
         if signature["status"] == "FETCHED":
             # Preserve the untrusted detached file, never interpret it as a valid signature.
             if (not data or len(data) > MAX_SIGNATURE or len(data) != signature["bytes"]

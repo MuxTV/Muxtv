@@ -1,3 +1,4 @@
+import datetime
 import hashlib
 import io
 import tempfile
@@ -5,7 +6,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from publisher_pilot import PILOT, NoRedirect, artifact_url, collect, fetch, check_ledger
+from publisher_pilot import (PILOT, NoRedirect, RepositorySession, artifact_url,
+                             collect, fetch, check_ledger, retry_delay)
 
 
 class Response(io.BytesIO):
@@ -90,6 +92,46 @@ class PublisherPilotTest(unittest.TestCase):
             self.assertEqual(["CONFLICT", "UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE"],
                              [e["byteComparison"] for e in report["entries"]])
             self.assertTrue(all(e["reviewStatus"] == "UNREVIEWED" for e in report["entries"]))
+
+    def test_rate_limit_stops_repository_without_retry_after(self):
+        calls = []
+        def downloader(url, limit, keep=False):
+            calls.append(url)
+            return {"status": "UNAVAILABLE", "httpStatus": 429}, b""
+        session = RepositorySession(downloader, lambda _: self.fail("unexpected retry"))
+        first, _ = session.get("repo", self.url, 10)
+        second, _ = session.get("repo", self.url + ".asc", 10)
+        self.assertEqual(429, first["httpStatus"])
+        self.assertEqual("REPOSITORY_RATE_LIMITED", second["reason"])
+        self.assertEqual([self.url], calls)
+        self.assertEqual([], second["attempts"])
+
+    def test_retry_after_is_bounded_and_only_once_per_repository(self):
+        calls, sleeps = [], []
+        responses = [{"status": "UNAVAILABLE", "httpStatus": 429, "retryAfter": "5"},
+                     {"status": "FETCHED", "bytes": 1, "sha256": "a" * 64},
+                     {"status": "UNAVAILABLE", "httpStatus": 429, "retryAfter": "5"}]
+        def downloader(url, limit, keep=False):
+            calls.append(url)
+            return responses.pop(0), b""
+        session = RepositorySession(downloader, sleeps.append)
+        recovered, _ = session.get("repo", self.url, 10)
+        self.assertEqual("FETCHED", recovered["status"])
+        self.assertEqual(2, len(recovered["attempts"]))
+        session.get("repo", self.url + ".asc", 10)
+        skipped, _ = session.get("repo", self.url, 10)
+        self.assertEqual("REPOSITORY_RATE_LIMITED", skipped["reason"])
+        self.assertEqual([5], sleeps)
+        self.assertEqual(3, len(calls))
+        now = datetime.datetime(2026, 12, 6, 8, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(10, retry_delay("Sun, 06 Dec 2026 08:00:10 GMT", now))
+        for value in (None, "", "0", "61", "999999999", "garbage"):
+            self.assertIsNone(retry_delay(value))
+
+    def test_capture_retry_after_header(self):
+        err = urllib.error.HTTPError(self.url, 429, "", {"Retry-After": "12"}, None)
+        result, _ = fetch(self.url, 3, opener=Opener(err))
+        self.assertEqual("12", result["retryAfter"])
 
     def test_bad_ledger_and_signature_rejected(self):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
