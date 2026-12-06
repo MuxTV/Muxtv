@@ -1,0 +1,64 @@
+name: Publisher signature verification evidence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/dependency-publisher-signature.yml'
+      - 'tools/dependencies/publisher_signature.py'
+      - 'tools/dependencies/test_publisher_signature.py'
+      - 'tools/dependencies/publisher_pilot.py'
+      - '.work/specifications/dep-02b3b-signature-20261206.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publisher-signature-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  signature:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: pwsh
+        run: ./tools/ci/Assert-EvidenceCommit.ps1 -ExpectedCommit $env:SOURCE_COMMIT
+
+      - name: Test isolated verifier including real disposable GnuPG keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          gpg --version
+          python3 -m unittest discover -s tools/dependencies -p test_publisher_signature.py -v
+
+      - name: Verify two fixed AAPT2 detached signatures against candidate certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/dependencies/publisher_signature.py --source-commit "$SOURCE_COMMIT" --output .work/evidence/publisher-signature
+          git diff --exit-code
+          git diff --cached --exit-code
+          test ! -e gradle/verification-metadata.xml
+          test ! -e build-logic/gradle/verification-metadata.xml
+
+      - name: Upload review-only signature evidence
+        if: ${{ always() && hashFiles('.work/evidence/publisher-signature/signature-review.json') != '' }}
+        uses: ./.github/actions/upload-evidence-with-retry
+        with:
+          name-prefix: publisher-signature-${{ env.SOURCE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/evidence/publisher-signature/**
+          retention-days: 7
+          github-token: ${{ github.token }}
